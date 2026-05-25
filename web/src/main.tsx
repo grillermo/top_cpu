@@ -21,8 +21,8 @@ import { LineChart } from '@mui/x-charts/LineChart';
 import './styles.css';
 
 type ProcessRank = {
-  commandId: string;
-  command: string;
+  processId: string;
+  processName: string;
   avgCpu: number;
   peakCpu: number;
   samples: number;
@@ -35,8 +35,8 @@ type TimelinePoint = {
 };
 
 type TimelineSeries = {
-  commandId: string;
-  command: string;
+  processId: string;
+  processName: string;
   points: TimelinePoint[];
 };
 
@@ -62,9 +62,9 @@ function fromInputValue(value: string): Date {
   return new Date(value);
 }
 
-function shortCommand(command: string): string {
-  if (command.length <= 88) return command;
-  return `${command.slice(0, 42)} ... ${command.slice(-38)}`;
+function shortProcessName(processName: string): string {
+  if (processName.length <= 88) return processName;
+  return `${processName.slice(0, 42)} ... ${processName.slice(-38)}`;
 }
 
 function App() {
@@ -113,7 +113,7 @@ function App() {
       const params = new URLSearchParams(rangeParams);
       params.set('limit', '10');
       params.set('buckets', '168');
-      selected.forEach((p) => params.append('command_id', p.commandId));
+      selected.forEach((p) => params.append('process_id', p.processId));
       const res = await fetch(`/api/timeline?${params}`);
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
@@ -141,8 +141,8 @@ function App() {
   const chartSeries = useMemo(
     () =>
       series.map((item) => ({
-        id: item.commandId,
-        label: shortCommand(item.command),
+        id: item.processId,
+        label: shortProcessName(item.processName),
         data: item.points.map((point) => point.avgCpu),
         curve: 'linear' as const,
         showMark: false,
@@ -161,7 +161,7 @@ function App() {
                 top_cpu
               </Typography>
               <Typography color="text.secondary">
-                Historical CPU by full process command
+                Historical CPU by process name
               </Typography>
             </Box>
             <Tooltip title="Refresh">
@@ -193,16 +193,16 @@ function App() {
               className="process-picker"
               options={processes}
               value={selected}
-              getOptionLabel={(option) => shortCommand(option.command)}
-              isOptionEqualToValue={(option, value) => option.commandId === value.commandId}
+              getOptionLabel={(option) => shortProcessName(option.processName)}
+              isOptionEqualToValue={(option, value) => option.processId === value.processId}
               onChange={(_, value) => setSelected(value)}
               renderTags={(value, getTagProps) =>
                 value.map((option, index) => (
                   <Chip
                     {...getTagProps({ index })}
-                    key={option.commandId}
-                    label={shortCommand(option.command)}
-                    title={option.command}
+                    key={option.processId}
+                    label={shortProcessName(option.processName)}
+                    title={option.processName}
                     size="small"
                   />
                 ))
@@ -243,12 +243,12 @@ function App() {
           </Box>
 
           <Box className="rank-list">
-            <Typography variant="h6">Ranked commands</Typography>
+            <Typography variant="h6">Ranked processes</Typography>
             {processes.slice(0, 10).map((p, index) => (
-              <Box className="rank-row" key={p.commandId}>
+              <Box className="rank-row" key={p.processId}>
                 <Typography className="rank-index">{index + 1}</Typography>
-                <Typography className="rank-command" title={p.command}>
-                  {shortCommand(p.command)}
+                <Typography className="rank-command" title={p.processName}>
+                  {shortProcessName(p.processName)}
                 </Typography>
                 <Typography className="rank-metric">{p.avgCpu.toFixed(1)}% avg</Typography>
                 <Typography className="rank-metric">{p.peakCpu.toFixed(1)}% peak</Typography>

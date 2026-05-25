@@ -217,12 +217,14 @@ func TestFormatListRowTruncatesCommandFromStart(t *testing.T) {
 		pid:     "123",
 	}
 
-	row := formatListRow(1, p, 80)
+	row := formatListRow(p, 80)
 	if len([]rune(row)) > 78 {
 		t.Fatalf("row should fit available width, got width %d: %q", len([]rune(row)), row)
 	}
-	if !strings.HasSuffix(row, "...rstuvwxyz") {
-		t.Errorf("expected command tail to be preserved, got %q", row)
+	_, commandWidth := listTextColumnWidths(80)
+	expected := fitStart(p.command, commandWidth)
+	if !strings.HasSuffix(row, expected) {
+		t.Errorf("expected command tail %q to be preserved, got %q", expected, row)
 	}
 }
 

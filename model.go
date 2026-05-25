@@ -17,10 +17,9 @@ const (
 	pollInterval = 2 * time.Second
 
 	listPrefixWidth        = 2
-	listPositionWidth      = 8
 	listAvgCPUWidth        = 9
 	listPIDWidth           = 7
-	listPortWidth          = 20
+	listPortWidth          = 6
 	listPreferredNameWidth = 24
 	listMinCommandWidth    = 12
 	listColumnGapWidth     = 2
@@ -280,7 +279,7 @@ func (m model) View() string {
 	for i := m.offset; i < end; i++ {
 		p := m.displayList[i]
 		prefix := "  "
-		line := formatListRow(i+1, p, m.width)
+		line := formatListRow(p, m.width)
 		switch {
 		case p.name == m.selected:
 			prefix = "★ "
@@ -310,8 +309,7 @@ func (m model) View() string {
 
 func formatListHeader(totalWidth int) string {
 	nameWidth, commandWidth := listTextColumnWidths(totalWidth)
-	return fmt.Sprintf("%-*s  %-*s  %-*s  %-*s  %-*s  %s",
-		listPositionWidth, fitEnd("Position", listPositionWidth),
+	return fmt.Sprintf("%-*s  %-*s  %-*s  %-*s  %s",
 		listAvgCPUWidth, fitEnd("Avg CPU%", listAvgCPUWidth),
 		listPIDWidth, fitEnd("PID", listPIDWidth),
 		listPortWidth, fitEnd("Port", listPortWidth),
@@ -320,10 +318,9 @@ func formatListHeader(totalWidth int) string {
 	)
 }
 
-func formatListRow(position int, p procEntry, totalWidth int) string {
+func formatListRow(p procEntry, totalWidth int) string {
 	nameWidth, commandWidth := listTextColumnWidths(totalWidth)
-	return fmt.Sprintf("%-*d  %*.1f%%  %-*s  %-*s  %-*s  %s",
-		listPositionWidth, position,
+	return fmt.Sprintf("%*.1f%%  %-*s  %-*s  %-*s  %s",
 		listAvgCPUWidth-1, p.cpu,
 		listPIDWidth, fitEnd(p.pid, listPIDWidth),
 		listPortWidth, fitEnd(formatPorts(p.ports), listPortWidth),
@@ -337,11 +334,10 @@ func listTextColumnWidths(totalWidth int) (int, int) {
 		totalWidth = 80
 	}
 	fixedWidth := listPrefixWidth +
-		listPositionWidth +
 		listAvgCPUWidth +
 		listPIDWidth +
 		listPortWidth +
-		5*listColumnGapWidth
+		4*listColumnGapWidth
 	available := totalWidth - fixedWidth
 	if available <= 0 {
 		return 0, 0

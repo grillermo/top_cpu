@@ -1,6 +1,6 @@
 # top_cpu
 
-Real-time TUI plus a local web dashboard for historical CPU usage. The TUI aggregates `ps` output every 2 seconds for the current session, while the recorder stores a SQLite snapshot every 10 seconds and the web UI charts CPU history by full command line.
+Real-time TUI plus a local web dashboard for historical CPU usage. The TUI aggregates `ps` output every 2 seconds for the current session, while the recorder stores a SQLite snapshot every 10 seconds and the web UI charts CPU history by process name.
 
 <img width="892" height="626" alt="CleanShot 2026-05-05 at 22 51 15@2x" src="https://github.com/user-attachments/assets/4fd24954-5378-4d3c-baf7-d726cedaf2f3" />
 
@@ -60,7 +60,7 @@ The default database path is `$XDG_DATA_HOME/top_cpu/top_cpu.db`, or `~/.local/s
 
 ## Web Dashboard
 
-The dashboard defaults to the top 10 full commands over the last week. Use the date/time inputs to change the range and the process selector to choose specific commands. API endpoints are available under `/api/processes` and `/api/timeline`.
+The dashboard defaults to the top 10 process names over the last week. Use the date/time inputs to change the range and the process selector to choose specific processes. API endpoints are available under `/api/processes` and `/api/timeline`.
 
 ## Controls
 

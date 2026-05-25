@@ -66,7 +66,11 @@ func handleProcesses(store *Store) echo.HandlerFunc {
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
 		limit := queryInt(c, "limit", 100)
-		processes, err := store.QueryProcesses(start, end, c.QueryParam("q"), limit)
+		excluded, err := webExclusions()
+		if err != nil {
+			return err
+		}
+		processes, err := store.QueryProcesses(start, end, c.QueryParam("q"), limit, excluded)
 		if err != nil {
 			return err
 		}
@@ -86,7 +90,15 @@ func handleTimeline(store *Store) echo.HandlerFunc {
 		}
 		limit := queryInt(c, "limit", 10)
 		buckets := queryInt(c, "buckets", 168)
-		series, err := store.QueryTimeline(start, end, c.QueryParams()["command_id"], limit, buckets)
+		excluded, err := webExclusions()
+		if err != nil {
+			return err
+		}
+		processIDs := c.QueryParams()["process_id"]
+		if len(processIDs) == 0 {
+			processIDs = c.QueryParams()["command_id"]
+		}
+		series, err := store.QueryTimeline(start, end, processIDs, limit, buckets, excluded)
 		if err != nil {
 			return err
 		}
@@ -96,6 +108,10 @@ func handleTimeline(store *Store) echo.HandlerFunc {
 			"series": series,
 		})
 	}
+}
+
+func webExclusions() (map[string]struct{}, error) {
+	return loadExclusions(excludedFilePath)
 }
 
 func parseTimeRange(c echo.Context) (time.Time, time.Time, error) {

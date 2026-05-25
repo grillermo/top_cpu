@@ -19,12 +19,12 @@ type Store struct {
 }
 
 type ProcessRank struct {
-	CommandID string  `json:"commandId"`
-	Command   string  `json:"command"`
-	AvgCPU    float64 `json:"avgCpu"`
-	PeakCPU   float64 `json:"peakCpu"`
-	Samples   int     `json:"samples"`
-	TotalCPU  float64 `json:"totalCpu"`
+	ProcessID   string  `json:"processId"`
+	ProcessName string  `json:"processName"`
+	AvgCPU      float64 `json:"avgCpu"`
+	PeakCPU     float64 `json:"peakCpu"`
+	Samples     int     `json:"samples"`
+	TotalCPU    float64 `json:"totalCpu"`
 }
 
 type TimelinePoint struct {
@@ -33,9 +33,9 @@ type TimelinePoint struct {
 }
 
 type TimelineSeries struct {
-	CommandID string          `json:"commandId"`
-	Command   string          `json:"command"`
-	Points    []TimelinePoint `json:"points"`
+	ProcessID   string          `json:"processId"`
+	ProcessName string          `json:"processName"`
+	Points      []TimelinePoint `json:"points"`
 }
 
 func defaultDBPath() (string, error) {
@@ -172,6 +172,7 @@ func migrateLegacyStore(db *sql.DB) error {
 		if err := rows.Scan(&command, &cpu, &recordedAt); err != nil {
 			return err
 		}
+		command = processNameWithoutPID(command)
 		id := commandID(command)
 		if _, err := cmdStmt.Exec(id, command, recordedAt, recordedAt); err != nil {
 			return err
@@ -257,12 +258,15 @@ func (s *Store) Insert(entries []rawEntry, at time.Time) error {
 
 	ts := at.Unix()
 	for _, e := range entries {
-		command := strings.TrimSpace(e.command)
-		if command == "" {
-			command = e.name
+		processName := strings.TrimSpace(processNameWithoutPID(e.name))
+		if processName == "" {
+			processName = strings.TrimSpace(e.command)
 		}
-		id := commandID(command)
-		if _, err := cmdStmt.Exec(id, command, ts, ts); err != nil {
+		if processName == "" {
+			processName = "unknown"
+		}
+		id := commandID(processName)
+		if _, err := cmdStmt.Exec(id, processName, ts, ts); err != nil {
 			return err
 		}
 		if _, err := sampleStmt.Exec(ts, id, e.pid, e.cpu); err != nil {
@@ -277,19 +281,22 @@ func (s *Store) Purge(before time.Time) error {
 	return err
 }
 
-func (s *Store) QueryProcesses(start, end time.Time, q string, limit int) ([]ProcessRank, error) {
+func (s *Store) QueryProcesses(start, end time.Time, q string, limit int, excluded map[string]struct{}) ([]ProcessRank, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
 	if !end.After(start) {
 		return []ProcessRank{}, nil
 	}
-	args := []any{sampleIntervalSeconds, start.Unix(), end.Unix()}
+	args := []any{start.Unix(), end.Unix(), sampleIntervalSeconds}
 	filter := ""
 	if strings.TrimSpace(q) != "" {
 		filter = " AND lower(c.command) LIKE ?"
 		args = append(args, "%"+strings.ToLower(strings.TrimSpace(q))+"%")
 	}
+	exclusionFilter, exclusionArgs := excludedSQL("c.command", excluded)
+	filter += exclusionFilter
+	args = append(args, exclusionArgs...)
 	args = append(args, limit)
 
 	rows, err := s.db.Query(`
@@ -306,7 +313,7 @@ func (s *Store) QueryProcesses(start, end time.Time, q string, limit int) ([]Pro
 		GROUP BY c.id, c.command
 		ORDER BY SUM(s.cpu_pct) DESC
 		LIMIT ?
-	`, reorderQueryProcessArgs(args)...)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +322,7 @@ func (s *Store) QueryProcesses(start, end time.Time, q string, limit int) ([]Pro
 	var out []ProcessRank
 	for rows.Next() {
 		var p ProcessRank
-		if err := rows.Scan(&p.CommandID, &p.Command, &p.AvgCPU, &p.PeakCPU, &p.Samples, &p.TotalCPU); err != nil {
+		if err := rows.Scan(&p.ProcessID, &p.ProcessName, &p.AvgCPU, &p.PeakCPU, &p.Samples, &p.TotalCPU); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -323,26 +330,23 @@ func (s *Store) QueryProcesses(start, end time.Time, q string, limit int) ([]Pro
 	return out, rows.Err()
 }
 
-func reorderQueryProcessArgs(args []any) []any {
-	ordered := []any{args[1], args[2], args[0]}
-	if len(args) == 5 {
-		ordered = append(ordered, args[3])
-	}
-	return append(ordered, args[len(args)-1])
-}
-
-func (s *Store) TopCommandIDs(start, end time.Time, limit int) ([]string, error) {
+func (s *Store) TopCommandIDs(start, end time.Time, limit int, excluded map[string]struct{}) ([]string, error) {
 	if limit <= 0 {
 		limit = 10
 	}
+	exclusionFilter, exclusionArgs := excludedSQL("c.command", excluded)
+	args := []any{start.Unix(), end.Unix()}
+	args = append(args, exclusionArgs...)
+	args = append(args, limit)
 	rows, err := s.db.Query(`
-		SELECT command_id
-		FROM cpu_samples
-		WHERE recorded_at >= ? AND recorded_at < ?
-		GROUP BY command_id
+		SELECT s.command_id
+		FROM cpu_samples s
+		JOIN commands c ON c.id = s.command_id
+		WHERE s.recorded_at >= ? AND s.recorded_at < ?`+exclusionFilter+`
+		GROUP BY s.command_id
 		ORDER BY SUM(cpu_pct) DESC
 		LIMIT ?
-	`, start.Unix(), end.Unix(), limit)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -359,7 +363,7 @@ func (s *Store) TopCommandIDs(start, end time.Time, limit int) ([]string, error)
 	return ids, rows.Err()
 }
 
-func (s *Store) QueryTimeline(start, end time.Time, commandIDs []string, limit, buckets int) ([]TimelineSeries, error) {
+func (s *Store) QueryTimeline(start, end time.Time, commandIDs []string, limit, buckets int, excluded map[string]struct{}) ([]TimelineSeries, error) {
 	if !end.After(start) {
 		return []TimelineSeries{}, nil
 	}
@@ -370,7 +374,7 @@ func (s *Store) QueryTimeline(start, end time.Time, commandIDs []string, limit, 
 		buckets = 1000
 	}
 	if len(commandIDs) == 0 {
-		ids, err := s.TopCommandIDs(start, end, limit)
+		ids, err := s.TopCommandIDs(start, end, limit, excluded)
 		if err != nil {
 			return nil, err
 		}
@@ -394,24 +398,27 @@ func (s *Store) QueryTimeline(start, end time.Time, commandIDs []string, limit, 
 
 	out := make([]TimelineSeries, 0, len(commandIDs))
 	for _, id := range commandIDs {
-		series, err := s.queryCommandTimeline(start.Unix(), bucketWidth, buckets, id)
+		series, err := s.queryCommandTimeline(start.Unix(), bucketWidth, buckets, id, excluded)
 		if err != nil {
 			return nil, err
 		}
-		if series.CommandID != "" {
+		if series.ProcessID != "" {
 			out = append(out, series)
 		}
 	}
 	return out, nil
 }
 
-func (s *Store) queryCommandTimeline(startUnix, bucketWidth int64, buckets int, commandID string) (TimelineSeries, error) {
+func (s *Store) queryCommandTimeline(startUnix, bucketWidth int64, buckets int, commandID string, excluded map[string]struct{}) (TimelineSeries, error) {
 	var command string
 	if err := s.db.QueryRow(`SELECT command FROM commands WHERE id = ?`, commandID).Scan(&command); err != nil {
 		if err == sql.ErrNoRows {
 			return TimelineSeries{}, nil
 		}
 		return TimelineSeries{}, err
+	}
+	if isNameExcluded(command, excluded) {
+		return TimelineSeries{}, nil
 	}
 
 	points := make([]TimelinePoint, buckets)
@@ -451,7 +458,38 @@ func (s *Store) queryCommandTimeline(startUnix, bucketWidth int64, buckets int, 
 	if err := rows.Err(); err != nil {
 		return TimelineSeries{}, err
 	}
-	return TimelineSeries{CommandID: commandID, Command: command, Points: points}, nil
+	return TimelineSeries{ProcessID: commandID, ProcessName: command, Points: points}, nil
+}
+
+func isNameExcluded(name string, excluded map[string]struct{}) bool {
+	if len(excluded) == 0 {
+		return false
+	}
+	_, ok := excluded[processNameWithoutPID(name)]
+	return ok
+}
+
+func excludedSQL(column string, excluded map[string]struct{}) (string, []any) {
+	if len(excluded) == 0 {
+		return "", nil
+	}
+	names := make([]string, 0, len(excluded))
+	for name := range excluded {
+		name = strings.TrimSpace(name)
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return "", nil
+	}
+	placeholders := make([]string, len(names))
+	args := make([]any, len(names))
+	for i, name := range names {
+		placeholders[i] = "?"
+		args[i] = name
+	}
+	return " AND " + column + " NOT IN (" + strings.Join(placeholders, ",") + ")", args
 }
 
 func dbExists(path string) bool {

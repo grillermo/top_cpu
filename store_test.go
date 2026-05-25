@@ -31,12 +31,12 @@ func TestCommandIDStable(t *testing.T) {
 	}
 }
 
-func TestStoreRanksByFullCommand(t *testing.T) {
+func TestStoreRanksByProcessName(t *testing.T) {
 	store := openTestStore(t)
 	now := time.Unix(1000, 0)
 	if err := store.Insert([]rawEntry{
 		{cpu: 5, pid: "1", name: "node (1)", command: "node app.js --port 3000"},
-		{cpu: 20, pid: "2", name: "node (2)", command: "node worker.js"},
+		{cpu: 20, pid: "2", name: "ruby (2)", command: "ruby worker.rb"},
 	}, now); err != nil {
 		t.Fatalf("Insert first: %v", err)
 	}
@@ -46,31 +46,31 @@ func TestStoreRanksByFullCommand(t *testing.T) {
 		t.Fatalf("Insert second: %v", err)
 	}
 
-	ranks, err := store.QueryProcesses(now.Add(-time.Minute), now.Add(time.Minute), "", 10)
+	ranks, err := store.QueryProcesses(now.Add(-time.Minute), now.Add(time.Minute), "", 10, nil)
 	if err != nil {
 		t.Fatalf("QueryProcesses: %v", err)
 	}
 	if len(ranks) != 2 {
-		t.Fatalf("expected two full-command ranks, got %d", len(ranks))
+		t.Fatalf("expected two process ranks, got %d", len(ranks))
 	}
-	if ranks[0].Command != "node worker.js" {
-		t.Fatalf("expected worker first by total CPU, got %q", ranks[0].Command)
+	if ranks[0].ProcessName != "ruby" {
+		t.Fatalf("expected ruby first by total CPU, got %q", ranks[0].ProcessName)
 	}
-	if ranks[1].Command != "node app.js --port 3000" {
-		t.Fatalf("expected app command second, got %q", ranks[1].Command)
+	if ranks[1].ProcessName != "node" {
+		t.Fatalf("expected node second, got %q", ranks[1].ProcessName)
 	}
 }
 
 func TestStoreTimelineFillsMissingBuckets(t *testing.T) {
 	store := openTestStore(t)
 	start := time.Unix(1000, 0)
-	command := "ruby worker.rb"
-	id := commandID(command)
-	if err := store.Insert([]rawEntry{{cpu: 12, pid: "7", name: "ruby (7)", command: command}}, start); err != nil {
+	processName := "ruby"
+	id := commandID(processName)
+	if err := store.Insert([]rawEntry{{cpu: 12, pid: "7", name: "ruby (7)", command: "ruby worker.rb"}}, start); err != nil {
 		t.Fatalf("Insert: %v", err)
 	}
 
-	series, err := store.QueryTimeline(start, start.Add(40*time.Second), []string{id}, 10, 4)
+	series, err := store.QueryTimeline(start, start.Add(40*time.Second), []string{id}, 10, 4, nil)
 	if err != nil {
 		t.Fatalf("QueryTimeline: %v", err)
 	}
@@ -87,23 +87,22 @@ func TestStoreTimelineFillsMissingBuckets(t *testing.T) {
 	}
 }
 
-func TestStoreAggregatesSameCommandAcrossPIDs(t *testing.T) {
+func TestStoreAggregatesSameProcessNameAcrossPIDs(t *testing.T) {
 	store := openTestStore(t)
 	now := time.Unix(3000, 0)
-	command := "node cluster.js"
 	if err := store.Insert([]rawEntry{
-		{cpu: 10, pid: "10", name: "node (10)", command: command},
-		{cpu: 15, pid: "11", name: "node (11)", command: command},
+		{cpu: 10, pid: "10", name: "node (10)", command: "node cluster.js --worker 1"},
+		{cpu: 15, pid: "11", name: "node (11)", command: "node cluster.js --worker 2"},
 	}, now); err != nil {
 		t.Fatalf("Insert: %v", err)
 	}
 
-	ranks, err := store.QueryProcesses(now.Add(-time.Second), now.Add(time.Minute), "", 10)
+	ranks, err := store.QueryProcesses(now.Add(-time.Second), now.Add(time.Minute), "", 10, nil)
 	if err != nil {
 		t.Fatalf("QueryProcesses: %v", err)
 	}
 	if len(ranks) != 1 {
-		t.Fatalf("expected one command rank, got %d", len(ranks))
+		t.Fatalf("expected one process rank, got %d", len(ranks))
 	}
 	if ranks[0].AvgCPU != 25 || ranks[0].PeakCPU != 25 {
 		t.Fatalf("expected aggregated CPU 25, got avg=%v peak=%v", ranks[0].AvgCPU, ranks[0].PeakCPU)
@@ -137,11 +136,39 @@ func TestOpenStoreMigratesLegacyProcessNameSchema(t *testing.T) {
 	}
 	defer store.Close()
 
-	ranks, err := store.QueryProcesses(time.Unix(900, 0), time.Unix(1100, 0), "", 10)
+	ranks, err := store.QueryProcesses(time.Unix(900, 0), time.Unix(1100, 0), "", 10, nil)
 	if err != nil {
 		t.Fatalf("QueryProcesses: %v", err)
 	}
-	if len(ranks) != 1 || ranks[0].Command != "node (123)" {
+	if len(ranks) != 1 || ranks[0].ProcessName != "node" {
 		t.Fatalf("expected migrated legacy process name, got %#v", ranks)
+	}
+}
+
+func TestStoreExcludesProcessNamesFromWebQueries(t *testing.T) {
+	store := openTestStore(t)
+	now := time.Unix(4000, 0)
+	if err := store.Insert([]rawEntry{
+		{cpu: 50, pid: "1", name: "node (1)", command: "node server.js"},
+		{cpu: 20, pid: "2", name: "ruby (2)", command: "ruby worker.rb"},
+	}, now); err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	excluded := map[string]struct{}{"node": {}}
+
+	ranks, err := store.QueryProcesses(now.Add(-time.Second), now.Add(time.Minute), "", 10, excluded)
+	if err != nil {
+		t.Fatalf("QueryProcesses: %v", err)
+	}
+	if len(ranks) != 1 || ranks[0].ProcessName != "ruby" {
+		t.Fatalf("expected node excluded from process ranks, got %#v", ranks)
+	}
+
+	series, err := store.QueryTimeline(now.Add(-time.Second), now.Add(time.Minute), []string{commandID("node"), commandID("ruby")}, 10, 4, excluded)
+	if err != nil {
+		t.Fatalf("QueryTimeline: %v", err)
+	}
+	if len(series) != 1 || series[0].ProcessName != "ruby" {
+		t.Fatalf("expected node excluded from timeline, got %#v", series)
 	}
 }
