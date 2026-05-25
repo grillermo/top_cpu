@@ -14,10 +14,11 @@ import (
 )
 
 type rawEntry struct {
-	cpu   float64
-	name  string
-	pid   string
-	ports []int
+	cpu     float64
+	name    string
+	command string
+	pid     string
+	ports   []int
 }
 
 type tickMsg struct {
@@ -46,7 +47,7 @@ func parsePS(output string) []rawEntry {
 		}
 		args := strings.TrimSpace(line[argsStart:])
 		name := processDisplayName(args, pid)
-		entries = append(entries, rawEntry{cpu: cpu, name: name, pid: pid})
+		entries = append(entries, rawEntry{cpu: cpu, name: name, command: args, pid: pid})
 	}
 	return entries
 }
@@ -56,7 +57,7 @@ func processDisplayName(args, pid string) string {
 		if i := strings.LastIndex(args, "["); i != -1 {
 			title := strings.TrimSpace(args[i:])
 			if len(title) >= 3 {
-			return fmt.Sprintf("%s (%s)", title, pid)
+				return fmt.Sprintf("%s (%s)", title, pid)
 			}
 		}
 	}

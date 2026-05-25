@@ -15,13 +15,23 @@ import (
 
 const (
 	pollInterval = 2 * time.Second
+
+	listPrefixWidth        = 2
+	listPositionWidth      = 8
+	listAvgCPUWidth        = 9
+	listPIDWidth           = 7
+	listPortWidth          = 20
+	listPreferredNameWidth = 24
+	listMinCommandWidth    = 12
+	listColumnGapWidth     = 2
 )
 
 type procEntry struct {
-	name  string
-	cpu   float64
-	ports []int
-	pid   string
+	name    string
+	command string
+	cpu     float64
+	ports   []int
+	pid     string
 }
 
 const (
@@ -30,22 +40,23 @@ const (
 )
 
 type model struct {
-	cumulative   map[string]float64
-	sampleCount  map[string]int
-	latestPorts  map[string][]int
-	latestPID    map[string]string
-	excluded     map[string]struct{}
-	excludedPath string
-	filter       string
-	filtering    bool // true when F4 filter mode is active
-	cursor       int
-	offset       int    // first visible row index
-	width        int    // terminal width in columns
-	height       int    // terminal height in rows
-	selected     string // process name locked for exclusion (empty = none)
-	displayList  []procEntry
-	activeTab    int
-	timeline     timelineState
+	cumulative    map[string]float64
+	sampleCount   map[string]int
+	latestPorts   map[string][]int
+	latestPID     map[string]string
+	latestCommand map[string]string
+	excluded      map[string]struct{}
+	excludedPath  string
+	filter        string
+	filtering     bool // true when F4 filter mode is active
+	cursor        int
+	offset        int    // first visible row index
+	width         int    // terminal width in columns
+	height        int    // terminal height in rows
+	selected      string // process name locked for exclusion (empty = none)
+	displayList   []procEntry
+	activeTab     int
+	timeline      timelineState
 }
 
 var (
@@ -58,15 +69,16 @@ var (
 
 func newModel(excluded map[string]struct{}, excludedPath string) model {
 	return model{
-		cumulative:   make(map[string]float64),
-		sampleCount:  make(map[string]int),
-		latestPorts:  make(map[string][]int),
-		latestPID:    make(map[string]string),
-		excluded:     excluded,
-		excludedPath: excludedPath,
-		width:        80,
-		height:       24,
-		timeline:     newTimelineState(),
+		cumulative:    make(map[string]float64),
+		sampleCount:   make(map[string]int),
+		latestPorts:   make(map[string][]int),
+		latestPID:     make(map[string]string),
+		latestCommand: make(map[string]string),
+		excluded:      excluded,
+		excludedPath:  excludedPath,
+		width:         80,
+		height:        24,
+		timeline:      newTimelineState(),
 	}
 }
 
@@ -105,6 +117,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		nextPorts := make(map[string][]int, len(msg.entries))
 		nextPID := make(map[string]string, len(msg.entries))
+		nextCommand := make(map[string]string, len(msg.entries))
 		for _, e := range msg.entries {
 			m.cumulative[e.name] += e.cpu
 			m.sampleCount[e.name]++
@@ -112,9 +125,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				nextPorts[e.name] = e.ports
 			}
 			nextPID[e.name] = e.pid
+			nextCommand[e.name] = e.command
 		}
 		m.latestPorts = nextPorts
 		m.latestPID = nextPID
+		m.latestCommand = nextCommand
 		m.displayList = m.buildDisplayList()
 		m.cursor = clamp(m.cursor, 0, len(m.displayList)-1)
 		m.offset = m.syncedOffset()
@@ -207,6 +222,7 @@ func (m model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			delete(m.sampleCount, m.selected)
 			delete(m.latestPorts, m.selected)
 			delete(m.latestPID, m.selected)
+			delete(m.latestCommand, m.selected)
 			m.selected = ""
 			m.displayList = m.buildDisplayList()
 			m.cursor = clamp(m.cursor, 0, len(m.displayList)-1)
@@ -330,7 +346,7 @@ func (m model) View() string {
 		return sb.String()
 	}
 
-	header := fmt.Sprintf("  %-8s  %-9s  %-7s  %-20s  %s", "Position", "Avg CPU%", "PID", "Port", "Process Name")
+	header := "  " + formatListHeader(m.width)
 	sb.WriteString(headerStyle.Render(header))
 	sb.WriteString("\n")
 
@@ -341,7 +357,7 @@ func (m model) View() string {
 	for i := m.offset; i < end; i++ {
 		p := m.displayList[i]
 		prefix := "  "
-		line := fmt.Sprintf("%-8d  %8.1f%%  %-7s  %-20s  %s", i+1, p.cpu, p.pid, formatPorts(p.ports), p.name)
+		line := formatListRow(i+1, p, m.width)
 		switch {
 		case p.name == m.selected:
 			prefix = "★ "
@@ -367,6 +383,82 @@ func (m model) View() string {
 	sb.WriteString(helpStyle.Render(help))
 
 	return sb.String()
+}
+
+func formatListHeader(totalWidth int) string {
+	nameWidth, commandWidth := listTextColumnWidths(totalWidth)
+	return fmt.Sprintf("%-*s  %-*s  %-*s  %-*s  %-*s  %s",
+		listPositionWidth, fitEnd("Position", listPositionWidth),
+		listAvgCPUWidth, fitEnd("Avg CPU%", listAvgCPUWidth),
+		listPIDWidth, fitEnd("PID", listPIDWidth),
+		listPortWidth, fitEnd("Port", listPortWidth),
+		nameWidth, fitEnd("Process Name", nameWidth),
+		fitEnd("Command", commandWidth),
+	)
+}
+
+func formatListRow(position int, p procEntry, totalWidth int) string {
+	nameWidth, commandWidth := listTextColumnWidths(totalWidth)
+	return fmt.Sprintf("%-*d  %*.1f%%  %-*s  %-*s  %-*s  %s",
+		listPositionWidth, position,
+		listAvgCPUWidth-1, p.cpu,
+		listPIDWidth, fitEnd(p.pid, listPIDWidth),
+		listPortWidth, fitEnd(formatPorts(p.ports), listPortWidth),
+		nameWidth, fitEnd(p.name, nameWidth),
+		fitStart(p.command, commandWidth),
+	)
+}
+
+func listTextColumnWidths(totalWidth int) (int, int) {
+	if totalWidth <= 0 {
+		totalWidth = 80
+	}
+	fixedWidth := listPrefixWidth +
+		listPositionWidth +
+		listAvgCPUWidth +
+		listPIDWidth +
+		listPortWidth +
+		5*listColumnGapWidth
+	available := totalWidth - fixedWidth
+	if available <= 0 {
+		return 0, 0
+	}
+	if available <= listMinCommandWidth {
+		return 0, available
+	}
+	nameWidth := listPreferredNameWidth
+	if maxNameWidth := available - listMinCommandWidth; nameWidth > maxNameWidth {
+		nameWidth = maxNameWidth
+	}
+	return nameWidth, available - nameWidth
+}
+
+func fitStart(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= width {
+		return s
+	}
+	if width <= 3 {
+		return string(r[len(r)-width:])
+	}
+	return "..." + string(r[len(r)-(width-3):])
+}
+
+func fitEnd(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= width {
+		return s
+	}
+	if width <= 3 {
+		return string(r[:width])
+	}
+	return string(r[:width-3]) + "..."
 }
 
 func (m model) renderTabBar() string {
@@ -399,10 +491,11 @@ func (m model) renderTabBar() string {
 
 func (m model) buildDisplayList() []procEntry {
 	type kv struct {
-		name  string
-		cpu   float64
-		ports []int
-		pid   string
+		name    string
+		command string
+		cpu     float64
+		ports   []int
+		pid     string
 	}
 	filterLower := strings.ToLower(m.filter)
 	all := make([]kv, 0, len(m.cumulative))
@@ -415,14 +508,14 @@ func (m model) buildDisplayList() []procEntry {
 			continue
 		}
 		cpu := sum / float64(m.sampleCount[name])
-		all = append(all, kv{name, cpu, ports, m.latestPID[name]})
+		all = append(all, kv{name: name, command: m.latestCommand[name], cpu: cpu, ports: ports, pid: m.latestPID[name]})
 	}
 	sort.Slice(all, func(i, j int) bool {
 		return all[i].cpu > all[j].cpu
 	})
 	result := make([]procEntry, len(all))
 	for i, kv := range all {
-		result[i] = procEntry{name: kv.name, cpu: kv.cpu, ports: kv.ports, pid: kv.pid}
+		result[i] = procEntry{name: kv.name, command: kv.command, cpu: kv.cpu, ports: kv.ports, pid: kv.pid}
 	}
 	return result
 }

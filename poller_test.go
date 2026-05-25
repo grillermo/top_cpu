@@ -21,6 +21,9 @@ func TestParsePSNormalOutput(t *testing.T) {
 	if entries[1].cpu != 23.4 || entries[1].name != "node (202)" || entries[1].pid != "202" {
 		t.Errorf("entry 1: got cpu=%v name=%q pid=%q, want cpu=23.4 name=\"node (202)\" pid=\"202\"", entries[1].cpu, entries[1].name, entries[1].pid)
 	}
+	if entries[1].command != "node server.js" {
+		t.Errorf("entry 1: expected command %q, got %q", "node server.js", entries[1].command)
+	}
 	if entries[2].cpu != 0.0 || entries[2].name != "ps (303)" || entries[2].pid != "303" {
 		t.Errorf("entry 2: got cpu=%v name=%q pid=%q, want cpu=0.0 name=\"ps (303)\" pid=\"303\"", entries[2].cpu, entries[2].name, entries[2].pid)
 	}

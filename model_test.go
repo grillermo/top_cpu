@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -183,6 +184,45 @@ func TestBuildDisplayListProjectsPorts(t *testing.T) {
 	}
 	if len(list[0].ports) != 2 || list[0].ports[0] != 3000 || list[0].ports[1] != 8080 {
 		t.Errorf("expected ports [3000 8080], got %v", list[0].ports)
+	}
+}
+
+func TestBuildDisplayListProjectsCommand(t *testing.T) {
+	m := newModel(make(map[string]struct{}), "")
+	m.cumulative = map[string]float64{"node (123)": 50.0}
+	m.sampleCount = map[string]int{"node (123)": 1}
+	m.latestCommand = map[string]string{"node (123)": "/usr/local/bin/node server.js --watch"}
+
+	list := m.buildDisplayList()
+	if len(list) != 1 {
+		t.Fatalf("expected 1 entry, got %d", len(list))
+	}
+	if list[0].command != "/usr/local/bin/node server.js --watch" {
+		t.Errorf("expected command to be projected, got %q", list[0].command)
+	}
+}
+
+func TestFitStartKeepsTail(t *testing.T) {
+	got := fitStart("abcdefghijklmnopqrstuvwxyz", 10)
+	if got != "...tuvwxyz" {
+		t.Errorf("expected left-truncated tail, got %q", got)
+	}
+}
+
+func TestFormatListRowTruncatesCommandFromStart(t *testing.T) {
+	p := procEntry{
+		name:    "node (123)",
+		command: "/very/long/path/abcdefghijklmnopqrstuvwxyz",
+		cpu:     12.3,
+		pid:     "123",
+	}
+
+	row := formatListRow(1, p, 80)
+	if len([]rune(row)) > 78 {
+		t.Fatalf("row should fit available width, got width %d: %q", len([]rune(row)), row)
+	}
+	if !strings.HasSuffix(row, "...rstuvwxyz") {
+		t.Errorf("expected command tail to be preserved, got %q", row)
 	}
 }
 
