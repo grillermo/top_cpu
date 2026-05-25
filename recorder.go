@@ -43,7 +43,7 @@ func startRecorder(ctx context.Context, store *Store) {
 }
 
 func recordOnce(store *Store) error {
-	out, err := exec.Command("ps", "-eo", "%cpu,pid,args").Output()
+	out, err := exec.Command("ps", psProcessArgs...).Output()
 	if err != nil {
 		return fmt.Errorf("ps: %w", err)
 	}
