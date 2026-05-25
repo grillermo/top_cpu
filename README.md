@@ -1,6 +1,6 @@
 # top_cpu
 
-Real-time TUI showing cumulative CPU usage per process. Aggregates `ps` output every 2 seconds so short-lived spikes accumulate over time. Lets you exclude noisy processes permanently.
+Real-time TUI plus a local web dashboard for historical CPU usage. The TUI aggregates `ps` output every 2 seconds for the current session, while the recorder stores a SQLite snapshot every 10 seconds and the web UI charts CPU history by full command line.
 
 <img width="892" height="626" alt="CleanShot 2026-05-05 at 22 51 15@2x" src="https://github.com/user-attachments/assets/4fd24954-5378-4d3c-baf7-d726cedaf2f3" />
 
@@ -41,6 +41,26 @@ go build -o top_cpu .
 ```bash
 ./top_cpu
 ```
+
+Starting `top_cpu` launches all runtime pieces in one process:
+
+- Bubble Tea TUI in the current terminal
+- SQLite recorder writing every 10 seconds
+- Echo web server bound to `0.0.0.0:8080`
+
+Flags and environment:
+
+```bash
+./top_cpu -p 9090
+./top_cpu -h 127.0.0.1 -p 9090
+./top_cpu --db ~/.local/share/top_cpu/top_cpu.db
+```
+
+The default database path is `$XDG_DATA_HOME/top_cpu/top_cpu.db`, or `~/.local/share/top_cpu/top_cpu.db` when `XDG_DATA_HOME` is unset.
+
+## Web Dashboard
+
+The dashboard defaults to the top 10 full commands over the last week. Use the date/time inputs to change the range and the process selector to choose specific commands. API endpoints are available under `/api/processes` and `/api/timeline`.
 
 ## Controls
 

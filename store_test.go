@@ -1,87 +1,147 @@
 package main
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
+
+	_ "modernc.org/sqlite"
 )
 
 func openTestStore(t *testing.T) *Store {
 	t.Helper()
-	dir := t.TempDir()
-	store, err := OpenStore(filepath.Join(dir, "test.db"))
+	store, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 	return store
 }
 
-func TestStoreInsertAndQuery(t *testing.T) {
-	store := openTestStore(t)
-	now := time.Now()
-
-	for i := 0; i < 5; i++ {
-		err := store.Insert([]rawEntry{
-			{cpu: float64(10 + i), name: "high (1)"},
-			{cpu: float64(1 + i), name: "low (2)"},
-		}, now.Add(time.Duration(i)*time.Minute))
-		if err != nil {
-			t.Fatalf("Insert: %v", err)
-		}
+func TestCommandIDStable(t *testing.T) {
+	a := commandID("node server.js")
+	b := commandID("node server.js")
+	c := commandID("node worker.js")
+	if a == "" || a != b {
+		t.Fatalf("expected stable non-empty command ID")
 	}
-
-	series, names, err := store.QueryTopN(now.Add(-time.Hour), now.Add(time.Hour), 10, 5)
-	if err != nil {
-		t.Fatalf("QueryTopN: %v", err)
-	}
-	if len(names) != 2 {
-		t.Fatalf("expected 2 ranked names, got %d", len(names))
-	}
-	if names[0] != "high (1)" {
-		t.Errorf("expected high (1) ranked first, got %q", names[0])
-	}
-	if len(series["high (1)"]) != 5 {
-		t.Errorf("expected 5 buckets for high, got %d", len(series["high (1)"]))
+	if a == c {
+		t.Fatalf("different commands should not share IDs")
 	}
 }
 
-func TestStorePurgeRespectsCutoff(t *testing.T) {
+func TestStoreRanksByFullCommand(t *testing.T) {
 	store := openTestStore(t)
-	now := time.Now()
-
-	old := now.Add(-40 * 24 * time.Hour)
-	recent := now.Add(-1 * time.Hour)
-
-	if err := store.Insert([]rawEntry{{cpu: 1.0, name: "old"}}, old); err != nil {
-		t.Fatalf("Insert old: %v", err)
+	now := time.Unix(1000, 0)
+	if err := store.Insert([]rawEntry{
+		{cpu: 5, pid: "1", name: "node (1)", command: "node app.js --port 3000"},
+		{cpu: 20, pid: "2", name: "node (2)", command: "node worker.js"},
+	}, now); err != nil {
+		t.Fatalf("Insert first: %v", err)
 	}
-	if err := store.Insert([]rawEntry{{cpu: 2.0, name: "recent"}}, recent); err != nil {
-		t.Fatalf("Insert recent: %v", err)
-	}
-	if err := store.Purge(now.Add(-30 * 24 * time.Hour)); err != nil {
-		t.Fatalf("Purge: %v", err)
+	if err := store.Insert([]rawEntry{
+		{cpu: 7, pid: "3", name: "node (3)", command: "node app.js --port 3000"},
+	}, now.Add(10*time.Second)); err != nil {
+		t.Fatalf("Insert second: %v", err)
 	}
 
-	_, names, err := store.QueryTopN(now.Add(-50*24*time.Hour), now, 10, 10)
+	ranks, err := store.QueryProcesses(now.Add(-time.Minute), now.Add(time.Minute), "", 10)
 	if err != nil {
-		t.Fatalf("QueryTopN: %v", err)
+		t.Fatalf("QueryProcesses: %v", err)
 	}
-	for _, n := range names {
-		if n == "old" {
-			t.Error("old row should have been purged")
+	if len(ranks) != 2 {
+		t.Fatalf("expected two full-command ranks, got %d", len(ranks))
+	}
+	if ranks[0].Command != "node worker.js" {
+		t.Fatalf("expected worker first by total CPU, got %q", ranks[0].Command)
+	}
+	if ranks[1].Command != "node app.js --port 3000" {
+		t.Fatalf("expected app command second, got %q", ranks[1].Command)
+	}
+}
+
+func TestStoreTimelineFillsMissingBuckets(t *testing.T) {
+	store := openTestStore(t)
+	start := time.Unix(1000, 0)
+	command := "ruby worker.rb"
+	id := commandID(command)
+	if err := store.Insert([]rawEntry{{cpu: 12, pid: "7", name: "ruby (7)", command: command}}, start); err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+
+	series, err := store.QueryTimeline(start, start.Add(40*time.Second), []string{id}, 10, 4)
+	if err != nil {
+		t.Fatalf("QueryTimeline: %v", err)
+	}
+	if len(series) != 1 || len(series[0].Points) != 4 {
+		t.Fatalf("expected one 4-point series, got %#v", series)
+	}
+	if series[0].Points[0].AvgCPU != 12 {
+		t.Fatalf("expected first bucket avg 12, got %v", series[0].Points[0].AvgCPU)
+	}
+	for i := 1; i < 4; i++ {
+		if series[0].Points[i].AvgCPU != 0 {
+			t.Fatalf("expected missing bucket %d to be zero, got %v", i, series[0].Points[i].AvgCPU)
 		}
 	}
 }
 
-func TestStoreEmptyWindow(t *testing.T) {
+func TestStoreAggregatesSameCommandAcrossPIDs(t *testing.T) {
 	store := openTestStore(t)
-	now := time.Now()
-	series, names, err := store.QueryTopN(now.Add(-time.Hour), now, 10, 10)
-	if err != nil {
-		t.Fatalf("QueryTopN: %v", err)
+	now := time.Unix(3000, 0)
+	command := "node cluster.js"
+	if err := store.Insert([]rawEntry{
+		{cpu: 10, pid: "10", name: "node (10)", command: command},
+		{cpu: 15, pid: "11", name: "node (11)", command: command},
+	}, now); err != nil {
+		t.Fatalf("Insert: %v", err)
 	}
-	if len(names) != 0 || len(series) != 0 {
-		t.Errorf("expected empty result, got names=%d series=%d", len(names), len(series))
+
+	ranks, err := store.QueryProcesses(now.Add(-time.Second), now.Add(time.Minute), "", 10)
+	if err != nil {
+		t.Fatalf("QueryProcesses: %v", err)
+	}
+	if len(ranks) != 1 {
+		t.Fatalf("expected one command rank, got %d", len(ranks))
+	}
+	if ranks[0].AvgCPU != 25 || ranks[0].PeakCPU != 25 {
+		t.Fatalf("expected aggregated CPU 25, got avg=%v peak=%v", ranks[0].AvgCPU, ranks[0].PeakCPU)
+	}
+}
+
+func TestOpenStoreMigratesLegacyProcessNameSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	if _, err := db.Exec(`
+		CREATE TABLE cpu_samples (
+			process_name TEXT NOT NULL,
+			cpu_pct REAL NOT NULL,
+			recorded_at INTEGER NOT NULL
+		);
+		INSERT INTO cpu_samples (process_name, cpu_pct, recorded_at)
+		VALUES ('node (123)', 9.5, 1000);
+	`); err != nil {
+		t.Fatalf("create legacy schema: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close legacy db: %v", err)
+	}
+
+	store, err := OpenStore(path)
+	if err != nil {
+		t.Fatalf("OpenStore should migrate legacy schema: %v", err)
+	}
+	defer store.Close()
+
+	ranks, err := store.QueryProcesses(time.Unix(900, 0), time.Unix(1100, 0), "", 10)
+	if err != nil {
+		t.Fatalf("QueryProcesses: %v", err)
+	}
+	if len(ranks) != 1 || ranks[0].Command != "node (123)" {
+		t.Fatalf("expected migrated legacy process name, got %#v", ranks)
 	}
 }

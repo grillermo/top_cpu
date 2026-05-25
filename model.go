@@ -34,11 +34,6 @@ type procEntry struct {
 	pid     string
 }
 
-const (
-	tabList     = 0
-	tabTimeline = 1
-)
-
 type model struct {
 	cumulative    map[string]float64
 	sampleCount   map[string]int
@@ -48,15 +43,15 @@ type model struct {
 	excluded      map[string]struct{}
 	excludedPath  string
 	filter        string
-	filtering     bool // true when F4 filter mode is active
+	filtering     bool // true when filter mode is active
 	cursor        int
 	offset        int    // first visible row index
 	width         int    // terminal width in columns
 	height        int    // terminal height in rows
 	selected      string // process name locked for exclusion (empty = none)
 	displayList   []procEntry
-	activeTab     int
-	timeline      timelineState
+	webURL        string
+	dbPath        string
 }
 
 var (
@@ -78,12 +73,11 @@ func newModel(excluded map[string]struct{}, excludedPath string) model {
 		excludedPath:  excludedPath,
 		width:         80,
 		height:        24,
-		timeline:      newTimelineState(),
 	}
 }
 
 func (m model) viewHeight() int {
-	const fixedRows = 5 // tab bar + top divider + column header + bottom divider + help
+	const fixedRows = 5 // status bar + top divider + column header + bottom divider + help
 	h := m.height - fixedRows
 	if h < 1 {
 		return 1
@@ -135,27 +129,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.offset = m.syncedOffset()
 		return m, pollCmd(pollInterval)
 
-	case timelineDataMsg:
-		if msg.rng == m.timeline.rng {
-			m.timeline.loaded = true
-			m.timeline.loading = false
-			m.timeline.err = msg.err
-			m.timeline.rankedNames = msg.rankedNames
-			m.timeline.series = msg.series
-			m.timeline.lastQuery = time.Now()
-		}
-		return m, nil
-
-	case timelineRefreshTickMsg:
-		if m.activeTab == tabTimeline {
-			m.timeline.loading = true
-			return m, tea.Batch(
-				loadTimelineCmd(m.timeline.rng, m.timeline.dbPath, m.width),
-				timelineRefreshTick(),
-			)
-		}
-		return m, nil
-
 	case tea.KeyMsg:
 		// Filter mode consumes most keys.
 		if m.filtering {
@@ -165,30 +138,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.Type {
 		case tea.KeyCtrlC:
 			return m, tea.Quit
-
-		case tea.KeyLeft:
-			if m.activeTab > 0 {
-				m.activeTab--
-			}
-			return m, nil
-
-		case tea.KeyRight:
-			if m.activeTab < tabTimeline {
-				m.activeTab++
-				if m.activeTab == tabTimeline && !m.timeline.loaded {
-					m.timeline.loading = true
-					return m, tea.Batch(
-						loadTimelineCmd(m.timeline.rng, m.timeline.dbPath, m.width),
-						timelineRefreshTick(),
-					)
-				}
-			}
-			return m, nil
 		}
 
-		if m.activeTab == tabTimeline {
-			return m.updateTimeline(msg)
-		}
 		return m.updateList(msg)
 	}
 	return m, nil
@@ -311,40 +262,12 @@ func (m model) updateFiltering(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m model) updateTimeline(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.Type {
-	case tea.KeyRunes:
-		switch msg.String() {
-		case "q":
-			return m, tea.Quit
-		case "t":
-			m.timeline.rng = m.timeline.rng.cycle()
-			m.timeline.loading = true
-			m.timeline.loaded = false
-			return m, loadTimelineCmd(m.timeline.rng, m.timeline.dbPath, m.width)
-		case "r":
-			m.timeline.loading = true
-			return m, loadTimelineCmd(m.timeline.rng, m.timeline.dbPath, m.width)
-		}
-	}
-	return m, nil
-}
-
 func (m model) View() string {
 	var sb strings.Builder
-	sb.WriteString(m.renderTabBar())
+	sb.WriteString(m.renderStatusBar())
 	sb.WriteString("\n")
 	sb.WriteString(dividerStyle.Render(strings.Repeat("─", 52)))
 	sb.WriteString("\n")
-
-	if m.activeTab == tabTimeline {
-		sb.WriteString(renderTimeline(m.timeline, m.width, m.height))
-		sb.WriteString("\n")
-		sb.WriteString(dividerStyle.Render(strings.Repeat("─", 52)))
-		sb.WriteString("\n")
-		sb.WriteString(helpStyle.Render("←→ switch tabs  t cycle range  r refresh  q quit"))
-		return sb.String()
-	}
 
 	header := "  " + formatListHeader(m.width)
 	sb.WriteString(headerStyle.Render(header))
@@ -374,11 +297,11 @@ func (m model) View() string {
 	var help string
 	switch {
 	case m.selected != "":
-		help = "↑↓ navigate  F1 exclude  F2 kill  Esc deselect  ←→ tabs  q quit"
+		help = "↑↓ navigate  F1 exclude  F2 kill  Esc deselect  q quit"
 	case m.filtering:
 		help = "↑↓ navigate  Enter select  type to filter  Backspace  Esc exit filter"
 	default:
-		help = "↑↓ navigate  Enter select  / filter  ←→ tabs  q quit"
+		help = "↑↓ navigate  Enter select  / filter  q quit"
 	}
 	sb.WriteString(helpStyle.Render(help))
 
@@ -461,30 +384,19 @@ func fitEnd(s string, width int) string {
 	return string(r[:width-3]) + "..."
 }
 
-func (m model) renderTabBar() string {
-	listTab := "  List  "
-	timelineTab := "  Timeline  "
-	if m.activeTab == tabList {
-		listTab = "▶ List  "
-	} else {
-		timelineTab = "▶ Timeline  "
+func (m model) renderStatusBar() string {
+	bar := fmt.Sprintf("top_cpu   excluded: %d", len(m.excluded))
+	if m.webURL != "" {
+		bar += fmt.Sprintf("   web: %s", m.webURL)
 	}
-	bar := fmt.Sprintf("[%s] [%s]", listTab, timelineTab)
-
-	switch m.activeTab {
-	case tabList:
-		bar += fmt.Sprintf("   excluded: %d", len(m.excluded))
-		if m.filtering {
-			bar += fmt.Sprintf("   [filter: %s_]", m.filter)
-		}
-		if m.selected != "" {
-			bar += fmt.Sprintf("   selected: %s", selectedStyle.Render(m.selected))
-		}
-	case tabTimeline:
-		bar += fmt.Sprintf("   Range: %s", m.timeline.rng.label())
-		if m.timeline.loading {
-			bar += "   (loading…)"
-		}
+	if m.dbPath != "" {
+		bar += fmt.Sprintf("   db: %s", formatDBPath(m.dbPath))
+	}
+	if m.filtering {
+		bar += fmt.Sprintf("   [filter: %s_]", m.filter)
+	}
+	if m.selected != "" {
+		bar += fmt.Sprintf("   selected: %s", selectedStyle.Render(m.selected))
 	}
 	return headerStyle.Render(bar)
 }
