@@ -2,7 +2,10 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestBuildDisplayListFiltersExcluded(t *testing.T) {
@@ -22,6 +25,55 @@ func TestBuildDisplayListFiltersExcluded(t *testing.T) {
 	}
 	if len(list) != 2 {
 		t.Errorf("expected 2 entries, got %d", len(list))
+	}
+}
+
+func TestBuildDisplayListFiltersExcludedProcessNameAcrossPIDs(t *testing.T) {
+	m := newModel(map[string]struct{}{"node": {}}, "")
+	m.cumulative = map[string]float64{
+		"node (101)": 50.0,
+		"node (202)": 30.0,
+		"bash (303)": 10.0,
+	}
+	m.sampleCount = map[string]int{"node (101)": 1, "node (202)": 1, "bash (303)": 1}
+
+	list := m.buildDisplayList()
+
+	if len(list) != 1 {
+		t.Fatalf("expected 1 entry, got %d", len(list))
+	}
+	if list[0].name != "bash (303)" {
+		t.Errorf("expected bash (303), got %q", list[0].name)
+	}
+}
+
+func TestUpdateListExcludesSelectedProcessNameImmediately(t *testing.T) {
+	path := t.TempDir() + "/excluded.txt"
+	m := newModel(make(map[string]struct{}), path)
+	m.cumulative = map[string]float64{
+		"node (101)": 50.0,
+		"node (202)": 30.0,
+		"bash (303)": 10.0,
+	}
+	m.sampleCount = map[string]int{"node (101)": 1, "node (202)": 1, "bash (303)": 1}
+	m.displayList = m.buildDisplayList()
+	m.selected = "node (101)"
+
+	updated, _ := m.updateList(tea.KeyMsg{Type: tea.KeyF1})
+	got := updated.(model)
+
+	if _, ok := got.excluded["node"]; !ok {
+		t.Fatalf("expected node to be excluded, got %v", got.excluded)
+	}
+	if len(got.displayList) != 1 || got.displayList[0].name != "bash (303)" {
+		t.Fatalf("expected only bash (303) after exclusion, got %v", got.displayList)
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile exclusion: %v", err)
+	}
+	if string(contents) != "node\n" {
+		t.Errorf("expected persisted exclusion to be process name only, got %q", string(contents))
 	}
 }
 

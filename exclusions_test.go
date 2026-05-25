@@ -63,6 +63,24 @@ func TestLoadExclusionsDeduplicate(t *testing.T) {
 	}
 }
 
+func TestLoadExclusionsNormalizesDisplayNames(t *testing.T) {
+	path := t.TempDir() + "/excluded.txt"
+	if err := os.WriteFile(path, []byte("node (101)\nnode (202)\n"), 0644); err != nil {
+		t.Fatalf("setup WriteFile: %v", err)
+	}
+
+	excluded, err := loadExclusions(path)
+	if err != nil {
+		t.Fatalf("loadExclusions: %v", err)
+	}
+	if _, ok := excluded["node"]; !ok {
+		t.Fatalf("expected node exclusion, got %v", excluded)
+	}
+	if len(excluded) != 1 {
+		t.Errorf("expected 1 normalized entry, got %d", len(excluded))
+	}
+}
+
 func TestLoadExclusionsIgnoresBlankLines(t *testing.T) {
 	path := t.TempDir() + "/excluded.txt"
 	if err := os.WriteFile(path, []byte("firefox\n\nnode\n\n"), 0644); err != nil {

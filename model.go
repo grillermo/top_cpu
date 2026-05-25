@@ -37,7 +37,7 @@ type model struct {
 	excluded     map[string]struct{}
 	excludedPath string
 	filter       string
-	filtering    bool   // true when F4 filter mode is active
+	filtering    bool // true when F4 filter mode is active
 	cursor       int
 	offset       int    // first visible row index
 	width        int    // terminal width in columns
@@ -215,13 +215,14 @@ func (m model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyF1:
 		if m.selected != "" {
+			excludedName := processNameWithoutPID(m.selected)
 			next := make(map[string]struct{}, len(m.excluded)+1)
 			for k, v := range m.excluded {
 				next[k] = v
 			}
-			next[m.selected] = struct{}{}
+			next[excludedName] = struct{}{}
 			m.excluded = next
-			if err := appendExclusion(m.excludedPath, m.selected); err != nil {
+			if err := appendExclusion(m.excludedPath, excludedName); err != nil {
 				fmt.Fprintf(os.Stderr, "top_cpu: failed to persist exclusion: %v\n", err)
 			}
 			m.selected = ""
@@ -406,7 +407,7 @@ func (m model) buildDisplayList() []procEntry {
 	filterLower := strings.ToLower(m.filter)
 	all := make([]kv, 0, len(m.cumulative))
 	for name, sum := range m.cumulative {
-		if _, ok := m.excluded[name]; ok {
+		if m.isExcluded(name) {
 			continue
 		}
 		ports := m.latestPorts[name]
@@ -424,6 +425,34 @@ func (m model) buildDisplayList() []procEntry {
 		result[i] = procEntry{name: kv.name, cpu: kv.cpu, ports: kv.ports, pid: kv.pid}
 	}
 	return result
+}
+
+func (m model) isExcluded(displayName string) bool {
+	if _, ok := m.excluded[displayName]; ok {
+		return true
+	}
+	_, ok := m.excluded[processNameWithoutPID(displayName)]
+	return ok
+}
+
+func processNameWithoutPID(displayName string) string {
+	if !strings.HasSuffix(displayName, ")") {
+		return displayName
+	}
+	start := strings.LastIndex(displayName, " (")
+	if start == -1 {
+		return displayName
+	}
+	pid := displayName[start+2 : len(displayName)-1]
+	if pid == "" {
+		return displayName
+	}
+	for _, r := range pid {
+		if r < '0' || r > '9' {
+			return displayName
+		}
+	}
+	return displayName[:start]
 }
 
 func matchesFilter(name string, ports []int, filterLower string) bool {

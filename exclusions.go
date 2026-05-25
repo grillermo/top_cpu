@@ -22,7 +22,7 @@ func loadExclusions(path string) (map[string]struct{}, error) {
 	for scanner.Scan() {
 		name := strings.TrimSpace(scanner.Text())
 		if name != "" {
-			excluded[name] = struct{}{}
+			excluded[processNameWithoutPID(name)] = struct{}{}
 		}
 	}
 	return excluded, scanner.Err()
