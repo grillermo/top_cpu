@@ -30,12 +30,24 @@ body {
 .toolbar {
   display: grid;
   gap: 14px;
-  grid-template-columns: 220px 220px minmax(260px, 1fr);
+  grid-template-columns: 200px 200px minmax(180px, 260px) minmax(260px, 1fr);
   padding: 16px;
 }
 
+.service-picker,
 .process-picker {
   min-width: 0;
+}
+
+.process-option {
+  min-width: 0;
+}
+
+.process-option-name,
+.process-option-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chart-shell {

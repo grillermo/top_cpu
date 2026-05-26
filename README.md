@@ -60,7 +60,7 @@ The default database path is `$XDG_DATA_HOME/top_cpu/top_cpu.db`, or `~/.local/s
 
 ## Web Dashboard
 
-The dashboard defaults to the top 10 process names over the last week. Use the date/time inputs to change the range and the process selector to choose specific processes. API endpoints are available under `/api/processes` and `/api/timeline`.
+The dashboard defaults to the top CPU series over the last week. Use the date/time inputs to change the range, and use the process selector to choose or clear specific processes from the graph. API endpoints are available under `/api/processes` and `/api/timeline`.
 
 ## Controls
 

@@ -18,19 +18,23 @@ const (
 
 	listPrefixWidth        = 2
 	listAvgCPUWidth        = 9
+	listServiceWidth       = 18
 	listPIDWidth           = 7
 	listPortWidth          = 6
-	listPreferredNameWidth = 24
+	listPreferredNameWidth = 22
 	listMinCommandWidth    = 12
 	listColumnGapWidth     = 2
 )
 
 type procEntry struct {
-	name    string
-	command string
-	cpu     float64
-	ports   []int
-	pid     string
+	name          string
+	command       string
+	cpu           float64
+	ports         []int
+	pid           string
+	service       string
+	serviceReason string
+	role          string
 }
 
 type model struct {
@@ -39,6 +43,9 @@ type model struct {
 	latestPorts   map[string][]int
 	latestPID     map[string]string
 	latestCommand map[string]string
+	latestService map[string]string
+	latestReason  map[string]string
+	latestRole    map[string]string
 	excluded      map[string]struct{}
 	excludedPath  string
 	filter        string
@@ -68,6 +75,9 @@ func newModel(excluded map[string]struct{}, excludedPath string) model {
 		latestPorts:   make(map[string][]int),
 		latestPID:     make(map[string]string),
 		latestCommand: make(map[string]string),
+		latestService: make(map[string]string),
+		latestReason:  make(map[string]string),
+		latestRole:    make(map[string]string),
 		excluded:      excluded,
 		excludedPath:  excludedPath,
 		width:         80,
@@ -111,6 +121,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		nextPorts := make(map[string][]int, len(msg.entries))
 		nextPID := make(map[string]string, len(msg.entries))
 		nextCommand := make(map[string]string, len(msg.entries))
+		nextService := make(map[string]string, len(msg.entries))
+		nextReason := make(map[string]string, len(msg.entries))
+		nextRole := make(map[string]string, len(msg.entries))
 		for _, e := range msg.entries {
 			m.cumulative[e.name] += e.cpu
 			m.sampleCount[e.name]++
@@ -119,10 +132,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			nextPID[e.name] = e.pid
 			nextCommand[e.name] = e.command
+			nextService[e.name] = e.service
+			nextReason[e.name] = e.serviceReason
+			nextRole[e.name] = e.role
 		}
 		m.latestPorts = nextPorts
 		m.latestPID = nextPID
 		m.latestCommand = nextCommand
+		m.latestService = nextService
+		m.latestReason = nextReason
+		m.latestRole = nextRole
 		m.displayList = m.buildDisplayList()
 		m.cursor = clamp(m.cursor, 0, len(m.displayList)-1)
 		m.offset = m.syncedOffset()
@@ -173,6 +192,9 @@ func (m model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			delete(m.latestPorts, m.selected)
 			delete(m.latestPID, m.selected)
 			delete(m.latestCommand, m.selected)
+			delete(m.latestService, m.selected)
+			delete(m.latestReason, m.selected)
+			delete(m.latestRole, m.selected)
 			m.selected = ""
 			m.displayList = m.buildDisplayList()
 			m.cursor = clamp(m.cursor, 0, len(m.displayList)-1)
@@ -309,22 +331,28 @@ func (m model) View() string {
 
 func formatListHeader(totalWidth int) string {
 	nameWidth, commandWidth := listTextColumnWidths(totalWidth)
-	return fmt.Sprintf("%-*s  %-*s  %-*s  %-*s  %s",
+	return fmt.Sprintf("%-*s  %-*s  %-*s  %-*s  %-*s  %s",
 		listAvgCPUWidth, fitEnd("Avg CPU%", listAvgCPUWidth),
+		listServiceWidth, fitEnd("Service", listServiceWidth),
 		listPIDWidth, fitEnd("PID", listPIDWidth),
 		listPortWidth, fitEnd("Port", listPortWidth),
-		nameWidth, fitEnd("Process Name", nameWidth),
+		nameWidth, fitEnd("Role / Process", nameWidth),
 		fitEnd("Command", commandWidth),
 	)
 }
 
 func formatListRow(p procEntry, totalWidth int) string {
 	nameWidth, commandWidth := listTextColumnWidths(totalWidth)
-	return fmt.Sprintf("%*.1f%%  %-*s  %-*s  %-*s  %s",
+	displayName := p.role
+	if displayName == "" {
+		displayName = processNameWithoutPID(p.name)
+	}
+	return fmt.Sprintf("%*.1f%%  %-*s  %-*s  %-*s  %-*s  %s",
 		listAvgCPUWidth-1, p.cpu,
+		listServiceWidth, fitEnd(p.service, listServiceWidth),
 		listPIDWidth, fitEnd(p.pid, listPIDWidth),
 		listPortWidth, fitEnd(formatPorts(p.ports), listPortWidth),
-		nameWidth, fitEnd(p.name, nameWidth),
+		nameWidth, fitEnd(displayName, nameWidth),
 		fitStart(p.command, commandWidth),
 	)
 }
@@ -335,9 +363,10 @@ func listTextColumnWidths(totalWidth int) (int, int) {
 	}
 	fixedWidth := listPrefixWidth +
 		listAvgCPUWidth +
+		listServiceWidth +
 		listPIDWidth +
 		listPortWidth +
-		4*listColumnGapWidth
+		5*listColumnGapWidth
 	available := totalWidth - fixedWidth
 	if available <= 0 {
 		return 0, 0
@@ -399,11 +428,14 @@ func (m model) renderStatusBar() string {
 
 func (m model) buildDisplayList() []procEntry {
 	type kv struct {
-		name    string
-		command string
-		cpu     float64
-		ports   []int
-		pid     string
+		name          string
+		command       string
+		cpu           float64
+		ports         []int
+		pid           string
+		service       string
+		serviceReason string
+		role          string
 	}
 	filterLower := strings.ToLower(m.filter)
 	all := make([]kv, 0, len(m.cumulative))
@@ -412,18 +444,39 @@ func (m model) buildDisplayList() []procEntry {
 			continue
 		}
 		ports := m.latestPorts[name]
-		if filterLower != "" && !matchesFilter(name, ports, filterLower) {
+		command := m.latestCommand[name]
+		service := m.latestService[name]
+		role := m.latestRole[name]
+		if filterLower != "" && !matchesFilter(name, command, service, role, ports, filterLower) {
 			continue
 		}
 		cpu := sum / float64(m.sampleCount[name])
-		all = append(all, kv{name: name, command: m.latestCommand[name], cpu: cpu, ports: ports, pid: m.latestPID[name]})
+		all = append(all, kv{
+			name:          name,
+			command:       command,
+			cpu:           cpu,
+			ports:         ports,
+			pid:           m.latestPID[name],
+			service:       service,
+			serviceReason: m.latestReason[name],
+			role:          role,
+		})
 	}
 	sort.Slice(all, func(i, j int) bool {
 		return all[i].cpu > all[j].cpu
 	})
 	result := make([]procEntry, len(all))
 	for i, kv := range all {
-		result[i] = procEntry{name: kv.name, command: kv.command, cpu: kv.cpu, ports: kv.ports, pid: kv.pid}
+		result[i] = procEntry{
+			name:          kv.name,
+			command:       kv.command,
+			cpu:           kv.cpu,
+			ports:         kv.ports,
+			pid:           kv.pid,
+			service:       kv.service,
+			serviceReason: kv.serviceReason,
+			role:          kv.role,
+		}
 	}
 	return result
 }
@@ -456,8 +509,17 @@ func processNameWithoutPID(displayName string) string {
 	return displayName[:start]
 }
 
-func matchesFilter(name string, ports []int, filterLower string) bool {
+func matchesFilter(name, command, service, role string, ports []int, filterLower string) bool {
 	if strings.Contains(strings.ToLower(name), filterLower) {
+		return true
+	}
+	if strings.Contains(strings.ToLower(command), filterLower) {
+		return true
+	}
+	if strings.Contains(strings.ToLower(service), filterLower) {
+		return true
+	}
+	if strings.Contains(strings.ToLower(role), filterLower) {
 		return true
 	}
 	for _, p := range ports {

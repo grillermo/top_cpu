@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -35,18 +36,18 @@ func TestStoreRanksByProcessName(t *testing.T) {
 	store := openTestStore(t)
 	now := time.Unix(1000, 0)
 	if err := store.Insert([]rawEntry{
-		{cpu: 5, pid: "1", name: "node (1)", command: "node app.js --port 3000"},
-		{cpu: 20, pid: "2", name: "ruby (2)", command: "ruby worker.rb"},
+		{cpu: 5, pid: "1", name: "node (1)", command: "node app.js --port 3000", service: "web", serviceReason: serviceDescendantReason},
+		{cpu: 20, pid: "2", name: "ruby (2)", command: "ruby worker.rb", service: "jobs", serviceReason: serviceDescendantReason},
 	}, now); err != nil {
 		t.Fatalf("Insert first: %v", err)
 	}
 	if err := store.Insert([]rawEntry{
-		{cpu: 7, pid: "3", name: "node (3)", command: "node app.js --port 3000"},
+		{cpu: 7, pid: "3", name: "node (3)", command: "node app.js --port 3000", service: "web", serviceReason: serviceDescendantReason},
 	}, now.Add(10*time.Second)); err != nil {
 		t.Fatalf("Insert second: %v", err)
 	}
 
-	ranks, err := store.QueryProcesses(now.Add(-time.Minute), now.Add(time.Minute), "", 10, nil)
+	ranks, err := store.QueryProcesses(now.Add(-time.Minute), now.Add(time.Minute), "", "", 10, nil)
 	if err != nil {
 		t.Fatalf("QueryProcesses: %v", err)
 	}
@@ -61,16 +62,44 @@ func TestStoreRanksByProcessName(t *testing.T) {
 	}
 }
 
+func TestStoreQueryProcessesZeroLimitReturnsAll(t *testing.T) {
+	store := openTestStore(t)
+	now := time.Unix(1200, 0)
+	entries := make([]rawEntry, 0, 125)
+	for i := 0; i < 125; i++ {
+		name := "proc-" + strconv.Itoa(i)
+		entries = append(entries, rawEntry{
+			cpu:           float64(i + 1),
+			pid:           strconv.Itoa(i + 1),
+			name:          name + " (" + strconv.Itoa(i+1) + ")",
+			command:       name,
+			service:       "web",
+			serviceReason: serviceDescendantReason,
+		})
+	}
+	if err := store.Insert(entries, now); err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+
+	ranks, err := store.QueryProcesses(now.Add(-time.Second), now.Add(time.Minute), "", "", 0, nil)
+	if err != nil {
+		t.Fatalf("QueryProcesses: %v", err)
+	}
+	if len(ranks) != len(entries) {
+		t.Fatalf("expected all process ranks, got %d want %d", len(ranks), len(entries))
+	}
+}
+
 func TestStoreTimelineFillsMissingBuckets(t *testing.T) {
 	store := openTestStore(t)
 	start := time.Unix(1000, 0)
 	processName := "ruby"
 	id := commandID(processName)
-	if err := store.Insert([]rawEntry{{cpu: 12, pid: "7", name: "ruby (7)", command: "ruby worker.rb"}}, start); err != nil {
+	if err := store.Insert([]rawEntry{{cpu: 12, pid: "7", name: "ruby (7)", command: "ruby worker.rb", service: "jobs", serviceReason: serviceDescendantReason}}, start); err != nil {
 		t.Fatalf("Insert: %v", err)
 	}
 
-	series, err := store.QueryTimeline(start, start.Add(40*time.Second), []string{id}, 10, 4, nil)
+	series, err := store.QueryTimeline(start, start.Add(40*time.Second), []string{id}, "jobs", 10, 4, nil)
 	if err != nil {
 		t.Fatalf("QueryTimeline: %v", err)
 	}
@@ -91,13 +120,13 @@ func TestStoreAggregatesSameProcessNameAcrossPIDs(t *testing.T) {
 	store := openTestStore(t)
 	now := time.Unix(3000, 0)
 	if err := store.Insert([]rawEntry{
-		{cpu: 10, pid: "10", name: "node (10)", command: "node cluster.js --worker 1"},
-		{cpu: 15, pid: "11", name: "node (11)", command: "node cluster.js --worker 2"},
+		{cpu: 10, pid: "10", name: "node (10)", command: "node cluster.js --worker 1", service: "web", serviceReason: serviceDescendantReason},
+		{cpu: 15, pid: "11", name: "node (11)", command: "node cluster.js --worker 2", service: "web", serviceReason: serviceDescendantReason},
 	}, now); err != nil {
 		t.Fatalf("Insert: %v", err)
 	}
 
-	ranks, err := store.QueryProcesses(now.Add(-time.Second), now.Add(time.Minute), "", 10, nil)
+	ranks, err := store.QueryProcesses(now.Add(-time.Second), now.Add(time.Minute), "", "", 10, nil)
 	if err != nil {
 		t.Fatalf("QueryProcesses: %v", err)
 	}
@@ -106,6 +135,33 @@ func TestStoreAggregatesSameProcessNameAcrossPIDs(t *testing.T) {
 	}
 	if ranks[0].AvgCPU != 25 || ranks[0].PeakCPU != 25 {
 		t.Fatalf("expected aggregated CPU 25, got avg=%v peak=%v", ranks[0].AvgCPU, ranks[0].PeakCPU)
+	}
+}
+
+func TestStoreRanksAndChartsServices(t *testing.T) {
+	store := openTestStore(t)
+	now := time.Unix(3500, 0)
+	if err := store.Insert([]rawEntry{
+		{cpu: 10, pid: "10", name: "node (10)", command: "node app.js", service: "web", serviceReason: serviceDescendantReason},
+		{cpu: 30, pid: "11", name: "ruby (11)", command: "ruby jobs.rb", service: "jobs", serviceReason: serviceDescendantReason},
+	}, now); err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+
+	services, err := store.QueryServices(now.Add(-time.Second), now.Add(time.Minute), 10)
+	if err != nil {
+		t.Fatalf("QueryServices: %v", err)
+	}
+	if len(services) != 2 || services[0].Service != "jobs" {
+		t.Fatalf("expected jobs service first, got %#v", services)
+	}
+
+	series, err := store.QueryServiceTimeline(now.Add(-time.Second), now.Add(time.Minute), 10, 4)
+	if err != nil {
+		t.Fatalf("QueryServiceTimeline: %v", err)
+	}
+	if len(series) != 2 || series[0].Service != "jobs" {
+		t.Fatalf("expected jobs service timeline first, got %#v", series)
 	}
 }
 
@@ -136,12 +192,12 @@ func TestOpenStoreMigratesLegacyProcessNameSchema(t *testing.T) {
 	}
 	defer store.Close()
 
-	ranks, err := store.QueryProcesses(time.Unix(900, 0), time.Unix(1100, 0), "", 10, nil)
+	ranks, err := store.QueryProcesses(time.Unix(900, 0), time.Unix(1100, 0), "", "", 10, nil)
 	if err != nil {
 		t.Fatalf("QueryProcesses: %v", err)
 	}
-	if len(ranks) != 1 || ranks[0].ProcessName != "node" {
-		t.Fatalf("expected migrated legacy process name, got %#v", ranks)
+	if len(ranks) != 0 {
+		t.Fatalf("expected migrated legacy row to remain hidden from service-first default, got %#v", ranks)
 	}
 }
 
@@ -149,14 +205,14 @@ func TestStoreExcludesProcessNamesFromWebQueries(t *testing.T) {
 	store := openTestStore(t)
 	now := time.Unix(4000, 0)
 	if err := store.Insert([]rawEntry{
-		{cpu: 50, pid: "1", name: "node (1)", command: "node server.js"},
-		{cpu: 20, pid: "2", name: "ruby (2)", command: "ruby worker.rb"},
+		{cpu: 50, pid: "1", name: "node (1)", command: "node server.js", service: "web", serviceReason: serviceDescendantReason},
+		{cpu: 20, pid: "2", name: "ruby (2)", command: "ruby worker.rb", service: "jobs", serviceReason: serviceDescendantReason},
 	}, now); err != nil {
 		t.Fatalf("Insert: %v", err)
 	}
 	excluded := map[string]struct{}{"node": {}}
 
-	ranks, err := store.QueryProcesses(now.Add(-time.Second), now.Add(time.Minute), "", 10, excluded)
+	ranks, err := store.QueryProcesses(now.Add(-time.Second), now.Add(time.Minute), "", "", 10, excluded)
 	if err != nil {
 		t.Fatalf("QueryProcesses: %v", err)
 	}
@@ -164,7 +220,7 @@ func TestStoreExcludesProcessNamesFromWebQueries(t *testing.T) {
 		t.Fatalf("expected node excluded from process ranks, got %#v", ranks)
 	}
 
-	series, err := store.QueryTimeline(now.Add(-time.Second), now.Add(time.Minute), []string{commandID("node"), commandID("ruby")}, 10, 4, excluded)
+	series, err := store.QueryTimeline(now.Add(-time.Second), now.Add(time.Minute), []string{commandID("node"), commandID("ruby")}, "", 10, 4, excluded)
 	if err != nil {
 		t.Fatalf("QueryTimeline: %v", err)
 	}

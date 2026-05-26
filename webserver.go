@@ -28,6 +28,8 @@ func startWebServer(store *Store, host string, port int) (*webServer, error) {
 	e.HidePort = true
 	e.Use(middleware.Recover())
 
+	e.GET("/api/services", handleServices(store))
+	e.GET("/api/service-timeline", handleServiceTimeline(store))
 	e.GET("/api/processes", handleProcesses(store))
 	e.GET("/api/timeline", handleTimeline(store))
 
@@ -59,18 +61,57 @@ func (s *webServer) URL() string {
 	return s.addr
 }
 
-func handleProcesses(store *Store) echo.HandlerFunc {
+func handleServices(store *Store) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		start, end, err := parseTimeRange(c)
 		if err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
 		limit := queryInt(c, "limit", 100)
+		services, err := store.QueryServices(start, end, limit)
+		if err != nil {
+			return err
+		}
+		return c.JSON(http.StatusOK, map[string]any{
+			"start":    start,
+			"end":      end,
+			"services": services,
+		})
+	}
+}
+
+func handleServiceTimeline(store *Store) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		start, end, err := parseTimeRange(c)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
+		limit := queryInt(c, "limit", 10)
+		buckets := queryInt(c, "buckets", 168)
+		series, err := store.QueryServiceTimeline(start, end, limit, buckets)
+		if err != nil {
+			return err
+		}
+		return c.JSON(http.StatusOK, map[string]any{
+			"start":  start,
+			"end":    end,
+			"series": series,
+		})
+	}
+}
+
+func handleProcesses(store *Store) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		start, end, err := parseTimeRange(c)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
+		limit := queryInt(c, "limit", 0)
 		excluded, err := webExclusions()
 		if err != nil {
 			return err
 		}
-		processes, err := store.QueryProcesses(start, end, c.QueryParam("q"), limit, excluded)
+		processes, err := store.QueryProcesses(start, end, c.QueryParam("q"), c.QueryParam("service"), limit, excluded)
 		if err != nil {
 			return err
 		}
@@ -98,7 +139,7 @@ func handleTimeline(store *Store) echo.HandlerFunc {
 		if len(processIDs) == 0 {
 			processIDs = c.QueryParams()["command_id"]
 		}
-		series, err := store.QueryTimeline(start, end, processIDs, limit, buckets, excluded)
+		series, err := store.QueryTimeline(start, end, processIDs, c.QueryParam("service"), limit, buckets, excluded)
 		if err != nil {
 			return err
 		}

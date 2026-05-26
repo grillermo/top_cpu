@@ -4,6 +4,7 @@ import {
   Alert,
   Autocomplete,
   Box,
+  Checkbox,
   Chip,
   CircularProgress,
   Container,
@@ -23,6 +24,16 @@ import './styles.css';
 type ProcessRank = {
   processId: string;
   processName: string;
+  service?: string;
+  role?: string;
+  avgCpu: number;
+  peakCpu: number;
+  samples: number;
+  totalCpu: number;
+};
+
+type ServiceRank = {
+  service: string;
   avgCpu: number;
   peakCpu: number;
   samples: number;
@@ -37,6 +48,8 @@ type TimelinePoint = {
 type TimelineSeries = {
   processId: string;
   processName: string;
+  service?: string;
+  role?: string;
   points: TimelinePoint[];
 };
 
@@ -71,6 +84,8 @@ function App() {
   const now = useMemo(() => new Date(), []);
   const [start, setStart] = useState(toInputValue(new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)));
   const [end, setEnd] = useState(toInputValue(now));
+  const [services, setServices] = useState<ServiceRank[]>([]);
+  const [selectedService, setSelectedService] = useState<ServiceRank | null>(null);
   const [processes, setProcesses] = useState<ProcessRank[]>([]);
   const [selected, setSelected] = useState<ProcessRank[]>([]);
   const [series, setSeries] = useState<TimelineSeries[]>([]);
@@ -87,9 +102,29 @@ function App() {
 
   useEffect(() => {
     let cancelled = false;
-    async function loadProcesses() {
+    async function loadServices() {
       const params = new URLSearchParams(rangeParams);
       params.set('limit', '100');
+      const res = await fetch(`/api/services?${params}`);
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      if (!cancelled) {
+        setServices(data.services ?? []);
+      }
+    }
+    loadServices().catch((err) => {
+      if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [rangeParams, refreshKey]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadProcesses() {
+      const params = new URLSearchParams(rangeParams);
+      if (selectedService) params.set('service', selectedService.service);
       const res = await fetch(`/api/processes?${params}`);
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
@@ -103,7 +138,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [rangeParams, refreshKey]);
+  }, [rangeParams, refreshKey, selectedService]);
 
   useEffect(() => {
     let cancelled = false;
@@ -111,10 +146,11 @@ function App() {
       setLoading(true);
       setError(null);
       const params = new URLSearchParams(rangeParams);
-      params.set('limit', '10');
       params.set('buckets', '168');
       selected.forEach((p) => params.append('process_id', p.processId));
-      const res = await fetch(`/api/timeline?${params}`);
+      if (selectedService) params.set('service', selectedService.service);
+      const endpoint = selectedService || selected.length > 0 ? '/api/timeline' : '/api/service-timeline';
+      const res = await fetch(`${endpoint}?${params}`);
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
       if (!cancelled) {
@@ -131,7 +167,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [rangeParams, selected, refreshKey]);
+  }, [rangeParams, selected, selectedService, refreshKey]);
 
   const xAxis = useMemo(() => {
     const first = series[0]?.points ?? [];
@@ -161,7 +197,7 @@ function App() {
                 top_cpu
               </Typography>
               <Typography color="text.secondary">
-                Historical CPU by process name
+                Historical CPU by service
               </Typography>
             </Box>
             <Tooltip title="Refresh">
@@ -189,13 +225,44 @@ function App() {
               size="small"
             />
             <Autocomplete
+              className="service-picker"
+              options={services}
+              value={selectedService}
+              getOptionLabel={(option) => option.service}
+              isOptionEqualToValue={(option, value) => option.service === value.service}
+              onChange={(_, value) => {
+                setSelectedService(value);
+                setSelected([]);
+              }}
+              renderInput={(params) => <TextField {...params} label="Service" placeholder="All services" size="small" />}
+            />
+            <Autocomplete
               multiple
+              disableCloseOnSelect
+              limitTags={3}
               className="process-picker"
               options={processes}
               value={selected}
               getOptionLabel={(option) => shortProcessName(option.processName)}
               isOptionEqualToValue={(option, value) => option.processId === value.processId}
               onChange={(_, value) => setSelected(value)}
+              renderOption={(props, option, { selected: optionSelected }) => {
+                const { key, ...optionProps } = props;
+                return (
+                  <Box component="li" key={key} {...optionProps}>
+                    <Checkbox checked={optionSelected} size="small" />
+                    <Box className="process-option">
+                      <Typography className="process-option-name" title={option.processName}>
+                        {shortProcessName(option.processName)}
+                      </Typography>
+                      <Typography className="process-option-meta" color="text.secondary">
+                        {option.avgCpu.toFixed(1)}% avg
+                        {option.service ? ` / ${option.service}` : ''}
+                      </Typography>
+                    </Box>
+                  </Box>
+                );
+              }}
               renderTags={(value, getTagProps) =>
                 value.map((option, index) => (
                   <Chip
@@ -208,7 +275,7 @@ function App() {
                 ))
               }
               renderInput={(params) => (
-                <TextField {...params} label="Processes" placeholder="Default: top 10" size="small" />
+                <TextField {...params} label="Processes" placeholder="Select processes for graph" size="small" />
               )}
             />
           </Box>
@@ -243,15 +310,18 @@ function App() {
           </Box>
 
           <Box className="rank-list">
-            <Typography variant="h6">Ranked processes</Typography>
-            {processes.slice(0, 10).map((p, index) => (
-              <Box className="rank-row" key={p.processId}>
+            <Typography variant="h6">{selectedService ? `Processes in ${selectedService.service}` : 'Ranked services'}</Typography>
+            {(selectedService ? processes : services).map((item, index) => (
+              <Box className="rank-row" key={selectedService ? (item as ProcessRank).processId : (item as ServiceRank).service}>
                 <Typography className="rank-index">{index + 1}</Typography>
-                <Typography className="rank-command" title={p.processName}>
-                  {shortProcessName(p.processName)}
+                <Typography
+                  className="rank-command"
+                  title={selectedService ? (item as ProcessRank).processName : (item as ServiceRank).service}
+                >
+                  {shortProcessName(selectedService ? (item as ProcessRank).processName : (item as ServiceRank).service)}
                 </Typography>
-                <Typography className="rank-metric">{p.avgCpu.toFixed(1)}% avg</Typography>
-                <Typography className="rank-metric">{p.peakCpu.toFixed(1)}% peak</Typography>
+                <Typography className="rank-metric">{item.avgCpu.toFixed(1)}% avg</Typography>
+                <Typography className="rank-metric">{item.peakCpu.toFixed(1)}% peak</Typography>
               </Box>
             ))}
           </Box>

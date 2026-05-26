@@ -45,15 +45,15 @@ func TestParsePSNormalOutput(t *testing.T) {
 	}
 }
 
-func TestParsePSUsesUcommForDisplayName(t *testing.T) {
+func TestParsePSUsesCustomArgTitleBeforeGenericUcomm(t *testing.T) {
 	input := psOutput(psLine(10.0, "42", "python3", "my_worker script.py --flag"))
 
 	entries := parsePS(input)
 	if len(entries) != 1 {
 		t.Fatalf("expected 1 entry, got %d", len(entries))
 	}
-	if entries[0].name != "python3 (42)" {
-		t.Errorf("expected \"python3 (42)\", got %q", entries[0].name)
+	if entries[0].name != "my_worker (42)" {
+		t.Errorf("expected \"my_worker (42)\", got %q", entries[0].name)
 	}
 }
 
@@ -115,15 +115,47 @@ func TestParsePSSkipsMalformedLines(t *testing.T) {
 	}
 }
 
-func TestParsePSUsesUcommOverSetProcTitle(t *testing.T) {
+func TestParsePSUsesSetProcTitleOverGenericUcomm(t *testing.T) {
 	input := psOutput(psLine(0.0, "555", "ruby", "puma 7.2.0 (tcp://0.0.0.0:3001) [auto-email-classifier]"))
 
 	entries := parsePS(input)
 	if len(entries) != 1 {
 		t.Fatalf("expected 1 entry, got %d", len(entries))
 	}
-	if entries[0].name != "ruby (555)" {
-		t.Errorf("expected \"ruby (555)\", got %q", entries[0].name)
+	if entries[0].name != "[auto-email-classifier] (555)" {
+		t.Errorf("expected \"[auto-email-classifier] (555)\", got %q", entries[0].name)
+	}
+}
+
+func TestParsePSParsesPPIDFromAxOutput(t *testing.T) {
+	input := "  PID  PPID  %CPU UCOMM            ARGS\n" +
+		"  202   101   2.5 ruby             puma 7.2.0 [readitsoon-puma]"
+
+	entries := parsePS(input)
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 entry, got %d", len(entries))
+	}
+	if entries[0].pid != "202" || entries[0].ppid != "101" || entries[0].cpu != 2.5 {
+		t.Fatalf("unexpected parsed entry: %#v", entries[0])
+	}
+	if entries[0].name != "[readitsoon-puma] (202)" {
+		t.Fatalf("expected setproctitle display name, got %q", entries[0].name)
+	}
+}
+
+func TestParsePSParsesFullWidthPIDFromAxOutput(t *testing.T) {
+	input := "  PID  PPID  %CPU UCOMM            ARGS\n" +
+		"67658 67657   0.0 php              kimai-web -S localhost:8001 -t public/"
+
+	entries := parsePS(input)
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 entry, got %d", len(entries))
+	}
+	if entries[0].pid != "67658" || entries[0].ppid != "67657" || entries[0].cpu != 0 {
+		t.Fatalf("unexpected parsed entry: %#v", entries[0])
+	}
+	if entries[0].name != "kimai-web (67658)" {
+		t.Fatalf("expected exec alias display name, got %q", entries[0].name)
 	}
 }
 

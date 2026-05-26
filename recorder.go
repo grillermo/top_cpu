@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"time"
 )
 
@@ -43,9 +42,5 @@ func startRecorder(ctx context.Context, store *Store) {
 }
 
 func recordOnce(store *Store) error {
-	out, err := exec.Command("ps", psProcessArgs...).Output()
-	if err != nil {
-		return fmt.Errorf("ps: %w", err)
-	}
-	return store.Insert(parsePS(string(out)), time.Now())
+	return store.Insert(trackedEntries(pollProcessEntries()), time.Now())
 }
