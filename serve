@@ -1,1 +1,6 @@
-./top_cpu
+#!/bin/sh
+# Runs this machine's top_cpu, building it first if it has not been built here.
+set -eu
+cd "$(dirname "$0")"
+[ -x bin/top_cpu ] || ./build
+exec ./bin/top_cpu "$@"
