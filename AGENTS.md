@@ -1,18 +1,14 @@
 # AGENTS.md
 
-@/Users/grillermo/.codex/RTK.md
-
 This file provides guidance to coding agents when working in this repository.
 
 ## Commands
 
-Run commands through `rtk` as required by the shared instructions.
-
 ```bash
-rtk go build -o top_cpu .              # build
-rtk go test ./...                      # all tests
-rtk go test ./... -run TestParsePS -v  # single test pattern
-rtk ./top_cpu                          # TUI
+go build -o top_cpu .              # build
+go test ./...                      # all tests
+go test ./... -run TestParsePS -v  # single test pattern
+./top_cpu                          # TUI
 ```
 
 ## Architecture
@@ -69,5 +65,5 @@ There are no tests for full `Update`/`View` Bubble Tea integration.
 After each code change, build the app with:
 
 ```bash
-rtk go build -o top_cpu .
+go build -o top_cpu .
 ```
