@@ -37,6 +37,15 @@ func main() {
 	}
 	defer store.Close()
 
+	// Exclusions must be published before the recorder starts: it samples
+	// immediately, and excluded processes must not be booked against a service.
+	excluded, err := loadExclusions(excludedFilePath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not load exclusions: %v\n", err)
+		excluded = make(map[string]struct{})
+	}
+	setActiveExclusions(excluded)
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	startRecorder(ctx, store)
@@ -51,12 +60,6 @@ func main() {
 		defer cancel()
 		_ = server.Shutdown(shutdownCtx)
 	}()
-
-	excluded, err := loadExclusions(excludedFilePath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not load exclusions: %v\n", err)
-		excluded = make(map[string]struct{})
-	}
 
 	m := newModel(excluded, excludedFilePath)
 	m.webURL = server.URL()

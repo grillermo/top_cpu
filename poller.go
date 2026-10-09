@@ -281,8 +281,9 @@ func pollProcessEntries() []rawEntry {
 		psOut    string
 		psErr    error
 		portsMap map[string][]int
+		panes    []tmuxPane
 	)
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		out, err := exec.Command("ps", psProcessArgs...).Output()
@@ -291,6 +292,10 @@ func pollProcessEntries() []rawEntry {
 	go func() {
 		defer wg.Done()
 		portsMap = fetchListeningPorts()
+	}()
+	go func() {
+		defer wg.Done()
+		panes = fetchTmuxPanes()
 	}()
 	wg.Wait()
 
@@ -303,7 +308,7 @@ func pollProcessEntries() []rawEntry {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "top_cpu: service registry error: %v\n", err)
 	}
-	classifyServiceEntries(entries, services)
+	classifyServiceEntries(entries, services, panes, currentExclusions())
 	for i := range entries {
 		entries[i].ports = portsMap[entries[i].pid]
 	}

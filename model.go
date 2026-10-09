@@ -210,6 +210,7 @@ func (m model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			next[excludedName] = struct{}{}
 			m.excluded = next
+			setActiveExclusions(next)
 			if err := appendExclusion(m.excludedPath, excludedName); err != nil {
 				fmt.Fprintf(os.Stderr, "top_cpu: failed to persist exclusion: %v\n", err)
 			}
@@ -482,11 +483,7 @@ func (m model) buildDisplayList() []procEntry {
 }
 
 func (m model) isExcluded(displayName string) bool {
-	if _, ok := m.excluded[displayName]; ok {
-		return true
-	}
-	_, ok := m.excluded[processNameWithoutPID(displayName)]
-	return ok
+	return nameExcluded(displayName, m.excluded)
 }
 
 func processNameWithoutPID(displayName string) string {

@@ -2,3 +2,4 @@ top_cpu_excluded.txt
 .DS_Store
 docs/superpowers
 web/node_modules
+top_cpu
