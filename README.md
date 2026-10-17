@@ -1,3 +1,5 @@
+> **Deprecated (2026-10-16).** Per-process CPU tracking moved into [my-machines-monitor](../my-machines-monitor): monitord records it for every machine and the iOS app shows it. This repo and its database are kept for reference only.
+
 # top_cpu
 
 Real-time TUI plus a local web dashboard for historical CPU usage. The TUI aggregates `ps` output every 2 seconds for the current session, while the recorder stores a SQLite snapshot every 10 seconds and the web UI charts CPU history by process name.
